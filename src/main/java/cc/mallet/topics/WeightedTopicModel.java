@@ -339,8 +339,11 @@ public class WeightedTopicModel implements Serializable {
 			}
 
 			// Figure out which topic contains that point
-			newTopic = -1;
-			while (sample > 0.0) {
+			// Take at least the first score, in case sample is 0, and do not walk
+			//  past the last score if subtracting rounds differently than summing.
+			newTopic = 0;
+			sample -= topicTermScores[0];
+			while (sample > 0.0 && newTopic < numTopics - 1) {
 				newTopic++;
 				sample -= topicTermScores[newTopic];
 			}

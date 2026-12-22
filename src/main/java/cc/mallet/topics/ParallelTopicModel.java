@@ -24,16 +24,15 @@ import java.io.Serializable;
 import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Formatter;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.logging.Logger;
+import java.util.zip.Deflater;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -52,6 +51,7 @@ import cc.mallet.types.LabelAlphabet;
 import cc.mallet.types.LabelSequence;
 import cc.mallet.types.MatrixOps;
 import cc.mallet.types.RankedFeatureVector;
+import cc.mallet.util.FastRandoms;
 import cc.mallet.util.MalletLogger;
 import cc.mallet.util.Randoms;
 
@@ -640,9 +640,30 @@ public class ParallelTopicModel implements Serializable {
         
     }
 
+    /**
+     *  A worker that fails part way through a document leaves the topic
+     *   counts inconsistent with the topic assignments. Continuing to sample
+     *   from that state silently corrupts the model, so stop instead.
+     */
+    protected static IllegalStateException samplingFailure(ExecutorService executor, int iteration, Exception e) {
+        executor.shutdownNow();
+        Throwable cause = (e instanceof java.util.concurrent.ExecutionException && e.getCause() != null) ? e.getCause() : e;
+        return new IllegalStateException("Sampling failed in iteration " + iteration +
+                                         "; the model state is no longer consistent", cause);
+    }
+
     public void estimate () throws IOException {
 
         long startTime = System.currentTimeMillis();
+
+        // With more threads than documents, the leading threads would get no
+        //  documents (but still a full copy of the type-topic counts) and the
+        //  last thread would take the whole corpus.
+        if (numThreads > data.size() && data.size() > 0) {
+            logger.warning("Reducing the number of threads from " + numThreads + " to " + data.size() +
+                           ", the number of documents.");
+            numThreads = data.size();
+        }
 
         WorkerCallable[] callables = new WorkerCallable[numThreads];
 
@@ -669,12 +690,16 @@ public class ParallelTopicModel implements Serializable {
                     docsPerThread = data.size() - offset;
                 }
                 
+                // Each worker gets its own generator. With a fixed seed, each
+                //  thread's stream is a deterministic function of the seed and
+                //  the thread index, so results are reproducible for a given
+                //  seed and number of threads.
                 Randoms random;
                 if (randomSeed == -1) {
-                    random = new Randoms();
+                    random = new FastRandoms();
                 }
                 else {
-                    random = new Randoms(randomSeed);
+                    random = new FastRandoms(FastRandoms.streamSeed(randomSeed, thread));
                 }
 
                 callables[thread] = new WorkerCallable(numTopics,
@@ -694,12 +719,14 @@ public class ParallelTopicModel implements Serializable {
             // If there is only one thread, copy the typeTopicCounts
             //  arrays directly, rather than allocating new memory.
 
+            // FastRandoms produces the same sequence as Randoms for the same
+            //  seed, so single-threaded results are unchanged.
             Randoms random;
             if (randomSeed == -1) {
-                random = new Randoms();
+                random = new FastRandoms();
             }
             else {
-                random = new Randoms(randomSeed);
+                random = new FastRandoms(randomSeed);
             }
 
             callables[0] = new WorkerCallable(numTopics,
@@ -755,7 +782,7 @@ public class ParallelTopicModel implements Serializable {
                         totalChanges += future.get();
                     }
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    throw samplingFailure(executor, iteration, e);
                 }
                 //logger.info("changes: " + ((double) totalChanges / totalTokens));
                 
@@ -789,7 +816,7 @@ public class ParallelTopicModel implements Serializable {
                         future.get();
                     }
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    throw samplingFailure(executor, iteration, e);
                 }
                 
                 //System.out.print("[" + (System.currentTimeMillis() - iterationStart) + "] ");
@@ -807,7 +834,7 @@ public class ParallelTopicModel implements Serializable {
                         future.get();
                     }
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    throw samplingFailure(executor, iteration, e);
                 }
             }
             else {
@@ -820,7 +847,7 @@ public class ParallelTopicModel implements Serializable {
                 try {
                     callables[0].call();
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    throw samplingFailure(executor, iteration, e);
                 }
                 
             }
@@ -1770,8 +1797,14 @@ public class ParallelTopicModel implements Serializable {
     }
     
     public void printState (File f) throws IOException {
-        PrintStream out =
-            new PrintStream(new GZIPOutputStream(new BufferedOutputStream(new FileOutputStream(f))));
+        // The state file is large and repetitive, and compression at the default
+        //  deflate level (6) dominates the time to write it. The fastest level
+        //  is several times faster for a modestly larger file.
+        GZIPOutputStream gzipOut =
+            new GZIPOutputStream(new BufferedOutputStream(new FileOutputStream(f), 1 << 16), 1 << 16) {
+                { def.setLevel(Deflater.BEST_SPEED); }
+            };
+        PrintStream out = new PrintStream(gzipOut);
         printState(out);
         out.close();
     }
@@ -1786,36 +1819,48 @@ public class ParallelTopicModel implements Serializable {
         out.println();
         out.println("#beta : " + beta);
 
+        // Look up each word string once, rather than once per token.
+        String[] typeStrings = new String[numTypes];
+        for (int type = 0; type < numTypes; type++) {
+            typeStrings[type] = String.valueOf(alphabet.lookupObject(type));
+        }
+
+        // Plain appends produce the same text as the previous per-token
+        //  Formatter ("%d %s %d %d %s %d\n"), without re-parsing the format
+        //  string and boxing the arguments for every token.
+        StringBuilder output = new StringBuilder(1 << 16);
+
         for (int doc = 0; doc < data.size(); doc++) {
-            FeatureSequence tokenSequence =    (FeatureSequence) data.get(doc).instance.getData();
-            LabelSequence topicSequence =    (LabelSequence) data.get(doc).topicSequence;
+            TopicAssignment document = data.get(doc);
+            FeatureSequence tokenSequence = (FeatureSequence) document.instance.getData();
+            LabelSequence topicSequence = (LabelSequence) document.topicSequence;
 
             @Var
             String source = "NA";
-            if (data.get(doc).instance.getSource() != null) {
-                source = data.get(doc).instance.getSource().toString();
+            if (document.instance.getSource() != null) {
+                source = document.instance.getSource().toString();
             }
 
-            Formatter output = new Formatter(new StringBuilder(), Locale.US);
+            int[] features = tokenSequence.getFeatures();
+            int[] topics = topicSequence.getFeatures();
+            int docLength = topicSequence.getLength();
 
-            for (int pi = 0; pi < topicSequence.getLength(); pi++) {
-                int type = tokenSequence.getIndexAtPosition(pi);
-                int topic = topicSequence.getIndexAtPosition(pi);
-
-                output.format("%d %s %d %d %s %d\n", doc, source, pi, type, alphabet.lookupObject(type), topic);
-
-                /*
-                out.print(doc); out.print(' ');
-                out.print(source); out.print(' '); 
-                out.print(pi); out.print(' ');
-                out.print(type); out.print(' ');
-                out.print(alphabet.lookupObject(type)); out.print(' ');
-                out.print(topic); out.println();
-                */
+            for (int pi = 0; pi < docLength; pi++) {
+                int type = features[pi];
+                output.append(doc).append(' ')
+                    .append(source).append(' ')
+                    .append(pi).append(' ')
+                    .append(type).append(' ')
+                    .append(typeStrings[type]).append(' ')
+                    .append(topics[pi]).append('\n');
             }
 
-            out.print(output);
+            if (output.length() > (1 << 16)) {
+                out.append(output);
+                output.setLength(0);
+            }
         }
+        out.append(output);
     }
     
     public double modelLogLikelihood() {

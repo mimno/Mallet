@@ -54,22 +54,26 @@ public class DMRInferencer extends TopicInferencer implements Serializable {
 		random = new Randoms();
 	}
 	
-	public double[] getSampledDistribution(Instance instance, int numIterations, int thinning, int burnIn) {
+	/**
+	 *  The topic prior for one document, from its features. Written into the
+	 *   scratch buffer rather than the shared alpha field, so that documents
+	 *   can be sampled concurrently; the smoothing-only mass is then computed
+	 *   from this prior rather than from the all-zero default.
+	 */
+	@Override
+	protected double[] getAlpha(Instance instance, Scratch scratch) {
 		// we can't use the standard score functions from MaxEnt,
 		//  since our features are currently in the Target.
 		FeatureVector features = (FeatureVector) instance.getTarget();
 		double[] parameters = dmrParameters.getParameters();
+		double[] documentAlpha = scratch.documentAlpha;
 		
 		for (int topic = 0; topic < numTopics; topic++) {
-			alpha[topic] = parameters[topic*numFeatures + defaultFeatureIndex]
-				+ MatrixOps.rowDotProduct (parameters, numFeatures, topic, features, defaultFeatureIndex, null);
-			
-			alpha[topic] = Math.exp(alpha[topic]);
-			
-			cachedCoefficients[topic] = alpha[topic] / (tokensPerTopic[topic] + betaSum);
+			documentAlpha[topic] = Math.exp(parameters[topic*numFeatures + defaultFeatureIndex]
+				+ MatrixOps.rowDotProduct (parameters, numFeatures, topic, features, defaultFeatureIndex, null));
 		}
 		
-		return super.getSampledDistribution(instance, numIterations, thinning, burnIn);
+		return documentAlpha;
 	}
 	
 	// Serialization
@@ -79,8 +83,6 @@ public class DMRInferencer extends TopicInferencer implements Serializable {
 	private static final int NULL_INTEGER = -1;
 
 	private void writeObject (ObjectOutputStream out) throws IOException {
-		System.out.println("writing");
-		
 		out.writeInt (CURRENT_SERIAL_VERSION);
 
 		out.writeObject(dmrParameters);
@@ -104,7 +106,6 @@ public class DMRInferencer extends TopicInferencer implements Serializable {
 
 		out.writeDouble(smoothingOnlyMass);
 		out.writeObject(cachedCoefficients);
-		System.out.println("done");
 	}
 
 	private void readObject (ObjectInputStream in) throws IOException, ClassNotFoundException {

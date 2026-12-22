@@ -546,7 +546,7 @@ public class LDAHyper implements Serializable {
 		double topicTermMass = 0.0;
 
 		double[] topicTermScores = new double[numTopics];
-		int[] topicTermIndices;
+		int[] topicTermIndices = new int[numTopics];
 		int[] topicTermValues;
 		int i;
 		double score;
@@ -594,7 +594,9 @@ public class LDAHyper implements Serializable {
 
 			topicTermMass = 0.0;
 
-			topicTermIndices = currentTypeTopicCounts.keys().toArray();
+			// Store topics and scores densely, in the same order. (The cursor's
+			//  index is a slot in the hash table, not a position in a list.)
+			int numScores = 0;
 
 			for (IntIntCursor keyVal : currentTypeTopicCounts) {
 				int topic = keyVal.key;
@@ -609,7 +611,9 @@ public class LDAHyper implements Serializable {
 				//				at least in the first few iterations.
 				
 				topicTermMass += score;
-				topicTermScores[keyVal.index] = score;
+				topicTermIndices[numScores] = topic;
+				topicTermScores[numScores] = score;
+				numScores++;
 				//				topicTermIndices[i] = topic;
 			}
 			//			indicate that this is the last topic
@@ -624,8 +628,12 @@ public class LDAHyper implements Serializable {
 			if (sample < topicTermMass) {
 				//topicTermCount++;
 
-				i = -1;
-				while (sample > 0) {
+				// Subtracting the scores one by one can round differently than
+				//  summing them, so do not walk past the last score. Always
+				//  take at least the first score, in case sample is 0.
+				i = 0;
+				sample -= topicTermScores[0];
+				while (sample > 0 && i < numScores - 1) {
 					i++;
 					sample -= topicTermScores[i];
 				}
@@ -666,6 +674,17 @@ public class LDAHyper implements Serializable {
 						if (sample <= 0.0) {
 							newTopic = topic;
 							break;
+						}
+					}
+
+					if (newTopic == -1) {
+						// The running smoothing-only sum has drifted above the
+						//  exact sum of its terms: keep the last topic and
+						//  recompute the sum.
+						newTopic = numTopics - 1;
+						smoothingOnlyMass = 0.0;
+						for (int topic = 0; topic < numTopics; topic++) {
+							smoothingOnlyMass += alpha[topic] * beta / (tokensPerTopic[topic] + betaSum);
 						}
 					}
 

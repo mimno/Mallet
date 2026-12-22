@@ -293,8 +293,12 @@ public class NPTopicModel implements Serializable {
 			// Figure out which topic contains that point
 			newTopic = -1;
 			
-			int i = -1;
-			while (sample > 0.0) {
+			// Take at least the first score, in case sample is 0, and do not walk
+			//  past the last score if subtracting rounds differently than summing.
+			// Scores 0 .. numTopics - 1 are existing topics; numTopics is a new topic.
+			int i = 0;
+			sample -= topicTermScores[0];
+			while (sample > 0.0 && i < numTopics) {
 				i++;
 				sample -= topicTermScores[i];
 			}

@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+Changes prompted by the review in [#219](https://github.com/mimno/Mallet/issues/219) (thanks @simon-dedeo).
+
+### Added
+- `infer-topics --num-threads N`: documents are sampled in parallel. Each document now gets its own random stream derived from the seed and its position, so output is reproducible with `--random-seed` and identical for any number of threads. Inferred proportions differ from earlier versions for the same seed, within ordinary seed-to-seed variation.
+- `TopicInferencer.getSampledDistribution(instance, iterations, thinning, burnIn, random)` can be called concurrently from several threads.
+
+### Changed
+- Writing the Gibbs state file (`--output-state`) is about 6x faster: per-token formatting is replaced with plain string appends, and gzip uses its fastest level. The decompressed content is unchanged; the compressed file is about 15-20% larger.
+- Worker threads use an unsynchronized random number generator (`FastRandoms`) that produces the same sequence as `Randoms`. Single-threaded results are unchanged.
+- With a fixed random seed, each sampling thread now gets its own random stream instead of every thread using the same seed. Multi-threaded runs remain deterministic for a given seed and number of threads, but results differ from earlier versions.
+- If a sampling thread throws an exception, training now stops with an error instead of printing a stack trace and continuing from inconsistent counts.
+- If `--num-threads` is larger than the number of documents, it is reduced to the number of documents.
+
+### Fixed
+- DMR (`DMRTopicModel`) training failed with a `NullPointerException` since 2.1.0.
+- DMR inference never sampled from the smoothing-only bucket, because its mass was computed from an all-zero prior.
+- The smoothing-only sampling walk could run off the end of the topic array (`ArrayIndexOutOfBoundsException: Index K out of bounds for length K`), most likely in long runs on large corpora. The running sum is now refreshed periodically and resynchronized if it overruns.
+- Every topic sampler's walks are now bounded. A random draw of exactly 0, or rounding error, could leave the walk at index -1 or past the last topic. This affected `ParallelTopicModel`, `TopicInferencer`, `MarginalProbEstimator` (evaluate-topics), `PolylingualTopicModel`, `LDAHyper`, `SimpleLDA`, `LabeledLDA`, `NPTopicModel`, `WeightedTopicModel` and `WorkerRunnable`.
+- `LDAHyper` (used by `Vectors2Topics`, `LDAStream` and `WeightedTopicModel`) crashed with `ArrayIndexOutOfBoundsException` since 2.1.0: it stored topic scores at hash-table slot positions but read topics from a dense list.
+- With hyperparameter optimization, document-topic histograms were collected on every iteration after the first collection rather than every `saveSampleInterval` iterations.
+- `SimpleTokenizer` and `FixedVocabTokenizer` dropped the end of any text containing characters outside the Basic Multilingual Plane, such as emoji.
+
 ## [2.1.1] - 2026-08-04
 
 ### Changed

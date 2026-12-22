@@ -63,7 +63,30 @@ public class WorkerCallable implements Callable<Integer> {
     protected int[] localTopicIndex;
     protected double[] topicTermScores;
     
+    // smoothingOnlyMass is updated incrementally, four times per token, and
+    //  accumulates floating-point error relative to the exact sum of its terms.
+    //  Recompute it exactly after roughly this many tokens per topic.
+    protected static final int SMOOTHING_REFRESH_TOKENS_PER_TOPIC = 100;
+
     public WorkerCallable() {}
+
+    /** Allocate the per-document working arrays. Subclasses with their own
+     *   constructors must call this after setting numTopics. */
+    protected void allocateWorkingArrays() {
+        localTopicCounts = new int[numTopics];
+        localTopicIndex = new int[numTopics];
+        topicTermScores = new double[numTopics];
+    }
+
+    /** The exact value of the smoothing-only bucket for the current counts. */
+    protected double exactSmoothingOnlyMass() {
+        @Var
+        double mass = 0.0;
+        for (int topic=0; topic < numTopics; topic++) {
+            mass += alpha[topic] * beta / (tokensPerTopic[topic] + betaSum);
+        }
+        return mass;
+    }
     
     public WorkerCallable (int numTopics,
                            double[] alpha, double alphaSum,
@@ -102,11 +125,7 @@ public class WorkerCallable implements Callable<Integer> {
         this.numDocs = numDocs;
 
         cachedCoefficients = new double[ numTopics ];
-
-        // Allocate reusable working arrays
-        localTopicCounts = new int[numTopics];
-        localTopicIndex = new int[numTopics];
-        topicTermScores = new double[numTopics];
+        allocateWorkingArrays();
 
         //System.err.println("WorkerCallable Thread: " + numTopics + " topics, " + topicBits + " topic bits, " +
         //                   Integer.toBinaryString(topicMask) + " topic mask");
@@ -243,19 +262,22 @@ public class WorkerCallable implements Callable<Integer> {
     public Integer call () throws Exception {
 
         // Initialize the smoothing-only sampling bucket
-        smoothingOnlyMass = 0;
+        smoothingOnlyMass = exactSmoothingOnlyMass();
         
         // Initialize the cached coefficients, using only smoothing.
         //  These values will be selectively replaced in documents with
         //  non-zero counts in particular topics.
         
         for (int topic=0; topic < numTopics; topic++) {
-            smoothingOnlyMass += alpha[topic] * beta / (tokensPerTopic[topic] + betaSum);
             cachedCoefficients[topic] =  alpha[topic] / (tokensPerTopic[topic] + betaSum);
         }
 
         @Var
         int changed = 0;
+
+        long refreshInterval = (long) SMOOTHING_REFRESH_TOKENS_PER_TOPIC * numTopics;
+        @Var
+        long tokensSinceRefresh = 0;
 
         for (int doc = startDoc; doc < data.size() && doc < startDoc + numDocs; doc++) {
             
@@ -271,11 +293,20 @@ public class WorkerCallable implements Callable<Integer> {
                 (LabelSequence) data.get(doc).topicSequence;
             
             changed += sampleTopicsForOneDoc (tokenSequence, topicSequence, true);
+
+            tokensSinceRefresh += tokenSequence.getLength();
+            if (tokensSinceRefresh >= refreshInterval) {
+                smoothingOnlyMass = exactSmoothingOnlyMass();
+                tokensSinceRefresh = 0;
+            }
         }
         
         if (shouldBuildLocalCounts) {
             buildLocalTypeTopicCounts();
         }
+
+        // Alpha statistics are requested one iteration at a time.
+        shouldSaveState = false;
         
         return changed;
 
@@ -480,6 +511,8 @@ public class WorkerCallable implements Callable<Integer> {
                 }
             }
 
+            int numScores = index;
+
             @Var
             double sample = random.nextUniform() * (smoothingOnlyMass + topicBetaMass + topicTermMass);
             double origSample = sample;
@@ -490,8 +523,12 @@ public class WorkerCallable implements Callable<Integer> {
             if (sample < topicTermMass) {
                 //topicTermCount++;
 
-                i = -1;
-                while (sample > 0) {
+                // Subtracting the scores one by one can round differently
+                //  than summing them, so do not walk past the last score.
+                //  Always take at least the first score, in case sample is 0.
+                i = 0;
+                sample -= topicTermScores[0];
+                while (sample > 0 && i < numScores - 1) {
                     i++;
                     sample -= topicTermScores[i];
                 }
@@ -531,6 +568,12 @@ public class WorkerCallable implements Callable<Integer> {
                         }
                     }
 
+                    // Rounding error left sample just above zero: the draw
+                    //  belongs to the last topic in the walk.
+                    if (newTopic == -1 && nonZeroTopics > 0) {
+                        newTopic = localTopicIndex[nonZeroTopics - 1];
+                    }
+
                 }
                 else {
                     //smoothingOnlyCount++;
@@ -544,6 +587,14 @@ public class WorkerCallable implements Callable<Integer> {
                         (tokensPerTopic[newTopic] + betaSum);
 
                     while (sample > 0.0) {
+                        if (newTopic == numTopics - 1) {
+                            // smoothingOnlyMass has drifted above the exact sum
+                            //  of its terms. Without this check the walk ran
+                            //  off the end of alpha[]. Keep the last topic and
+                            //  resynchronize the running sum.
+                            smoothingOnlyMass = exactSmoothingOnlyMass();
+                            break;
+                        }
                         newTopic++;
                         sample -= alpha[newTopic] / 
                             (tokensPerTopic[newTopic] + betaSum);

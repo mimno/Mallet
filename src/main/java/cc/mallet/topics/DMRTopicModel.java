@@ -198,6 +198,12 @@ public class DMRTopicModel extends ParallelTopicModel {
 
         long startTime = System.currentTimeMillis();
 
+        if (numThreads > data.size() && data.size() > 0) {
+            logger.warning("Reducing the number of threads from " + numThreads + " to " + data.size() +
+                           ", the number of documents.");
+            numThreads = data.size();
+        }
+
         DMRCallable[] callables = new DMRCallable[numThreads];
 
         int docsPerThread = data.size() / numThreads;
@@ -221,12 +227,13 @@ public class DMRTopicModel extends ParallelTopicModel {
                     docsPerThread = data.size() - offset;
                 }
                 
+                // An independent, reproducible generator for each worker
                 Randoms random = null;
                 if (randomSeed == -1) {
-                    random = new Randoms();
+                    random = new FastRandoms();
                 }
                 else {
-                    random = new Randoms(randomSeed);
+                    random = new FastRandoms(FastRandoms.streamSeed(randomSeed, thread));
                 }
 
                 callables[thread] = new DMRCallable(numTopics, this, beta, random, data, callableCounts, callableTotals, offset, docsPerThread);
@@ -242,10 +249,10 @@ public class DMRTopicModel extends ParallelTopicModel {
 
             Randoms random = null;
             if (randomSeed == -1) {
-                random = new Randoms();
+                random = new FastRandoms();
             }
             else {
-                random = new Randoms(randomSeed);
+                random = new FastRandoms(randomSeed);
             }
 
             callables[0] = new DMRCallable(numTopics, this, beta, random, data, typeTopicCounts, tokensPerTopic, offset, docsPerThread);
@@ -295,7 +302,7 @@ public class DMRTopicModel extends ParallelTopicModel {
                         totalChanges += future.get();
                     }
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    throw samplingFailure(executor, iteration, e);
                 }
                 
                 // Each thread has now become out of synch. Merge all the 
@@ -326,7 +333,7 @@ public class DMRTopicModel extends ParallelTopicModel {
                         future.get();
                     }
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    throw samplingFailure(executor, iteration, e);
                 }
                 
                 //System.out.print("[" + (System.currentTimeMillis() - iterationStart) + "] ");
@@ -344,7 +351,7 @@ public class DMRTopicModel extends ParallelTopicModel {
                         future.get();
                     }
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    throw samplingFailure(executor, iteration, e);
                 }
             }
             else {

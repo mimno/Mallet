@@ -40,12 +40,14 @@ public class FixedVocabTokenizer extends Pipe implements Serializable {
 			//  to support extended Unicode, and has no significant
 			//  efficiency costs.
 			
-			int totalCodePoints = Character.codePointCount(characters, 0, characters.length());
+			int totalChars = characters.length();
 
-			for (int i=0; i < totalCodePoints; i++) {
+			// i is a char index: advance by one or two chars per code point.
+			for (int i=0; i < totalChars; ) {
 				if (numTokens == tokenBuffer.length - 1) { System.err.println("Overflowed token buffer"); break; }
 
 				int codePoint = Character.codePointAt(characters, i);
+				i += Character.charCount(codePoint);
 				int codePointType = Character.getType(codePoint);
 
 				if (codePointType == Character.LOWERCASE_LETTER ||

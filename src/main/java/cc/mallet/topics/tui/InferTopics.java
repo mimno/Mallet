@@ -47,6 +47,9 @@ public class InferTopics {
     static CommandOption.Integer randomSeed = new CommandOption.Integer(InferTopics.class, "random-seed", "INTEGER", true, 0,
          "The random seed for the Gibbs sampler.  Default is 0, which will use the clock.", null);
 
+    static CommandOption.Integer numThreads = new CommandOption.Integer(InferTopics.class, "num-threads", "INTEGER", true, 1,
+         "The number of threads for parallel inference. Results do not depend on the number of threads.", null);
+
     public static void main (String[] args) {
 
         // Process the command-line options
@@ -87,6 +90,7 @@ public class InferTopics {
             if (randomSeed.value != 0) {
                 inferencer.setRandomSeed(randomSeed.value);
             }
+            inferencer.setNumThreads(numThreads.value);
 
             inferencer.writeInferredDistributions(instances, new File(docTopicsFile.value),
                                                   numIterations.value, sampleInterval.value,

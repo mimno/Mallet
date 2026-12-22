@@ -106,11 +106,13 @@ public class SimpleTokenizer extends Pipe {
             //  to support extended Unicode, and has no significant
             //  efficiency costs.
             
-            int totalCodePoints = Character.codePointCount(characters, 0, characters.length());
+            int totalChars = characters.length();
 
-            for (int i=0; i < totalCodePoints; i++) {
+            // i is a char index: advance by one or two chars per code point.
+            for (int i=0; i < totalChars; ) {
 
                 int codePoint = Character.codePointAt(characters, i);
+                i += Character.charCount(codePoint);
                 int codePointType = Character.getType(codePoint);
 
                 if (codePointType == Character.LOWERCASE_LETTER ||

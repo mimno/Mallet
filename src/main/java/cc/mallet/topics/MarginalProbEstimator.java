@@ -293,6 +293,8 @@ public class MarginalProbEstimator implements Serializable {
 						index++;
 					}
 			
+					int numScores = index;
+
 					double sample = random.nextUniform() * (smoothingOnlyMass + topicBetaMass + topicTermMass);
 					double origSample = sample;
 				
@@ -301,8 +303,12 @@ public class MarginalProbEstimator implements Serializable {
 				
 					if (sample < topicTermMass) {
 					
-						i = -1;
-						while (sample > 0) {
+						// Subtracting the scores one by one can round differently than
+						//  summing them, so do not walk past the last score. Always
+						//  take at least the first score, in case sample is 0.
+						i = 0;
+						sample -= topicTermScores[0];
+						while (sample > 0 && i < numScores - 1) {
 							i++;
 							sample -= topicTermScores[i];
 						}
@@ -328,6 +334,12 @@ public class MarginalProbEstimator implements Serializable {
 									break;
 								}
 							}
+
+							// Rounding error left sample just above zero: the draw
+							//  belongs to the last topic in the walk.
+							if (newTopic == -1 && nonZeroTopics > 0) {
+								newTopic = localTopicIndex[nonZeroTopics - 1];
+							}
 						
 						}
 						else {
@@ -341,7 +353,9 @@ public class MarginalProbEstimator implements Serializable {
 							sample -= alpha[newTopic] /
 								(tokensPerTopic[newTopic] + betaSum);
 						
-							while (sample > 0.0) {
+							// The terms can sum to slightly less than the mass used to
+							//  draw the sample, so do not walk past the last topic.
+							while (sample > 0.0 && newTopic < numTopics - 1) {
 								newTopic++;
 								sample -= alpha[newTopic] / 
 									(tokensPerTopic[newTopic] + betaSum);
@@ -465,6 +479,8 @@ public class MarginalProbEstimator implements Serializable {
 			   }
 			*/
 			
+			int numScores = index;
+
 			double sample = random.nextUniform() * (smoothingOnlyMass + topicBetaMass + topicTermMass);
 			double origSample = sample;
 				
@@ -483,8 +499,12 @@ public class MarginalProbEstimator implements Serializable {
 				
 			if (sample < topicTermMass) {
 					
-				i = -1;
-				while (sample > 0) {
+				// Subtracting the scores one by one can round differently than
+				//  summing them, so do not walk past the last score. Always
+				//  take at least the first score, in case sample is 0.
+				i = 0;
+				sample -= topicTermScores[0];
+				while (sample > 0 && i < numScores - 1) {
 					i++;
 					sample -= topicTermScores[i];
 				}
@@ -510,6 +530,12 @@ public class MarginalProbEstimator implements Serializable {
 							break;
 						}
 					}
+
+					// Rounding error left sample just above zero: the draw
+					//  belongs to the last topic in the walk.
+					if (newTopic == -1 && nonZeroTopics > 0) {
+						newTopic = localTopicIndex[nonZeroTopics - 1];
+					}
 						
 				}
 				else {
@@ -523,7 +549,9 @@ public class MarginalProbEstimator implements Serializable {
 					sample -= alpha[newTopic] /
 						(tokensPerTopic[newTopic] + betaSum);
 						
-					while (sample > 0.0) {
+					// The terms can sum to slightly less than the mass used to
+					//  draw the sample, so do not walk past the last topic.
+					while (sample > 0.0 && newTopic < numTopics - 1) {
 						newTopic++;
 						sample -= alpha[newTopic] / 
 							(tokensPerTopic[newTopic] + betaSum);

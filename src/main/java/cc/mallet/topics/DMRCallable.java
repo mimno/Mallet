@@ -62,6 +62,7 @@ public class DMRCallable extends WorkerCallable implements Callable<Integer> {
         this.numDocs = numDocs;
 
         cachedCoefficients = new double[ numTopics ];
+        allocateWorkingArrays();
     }
         
     public Integer call () {
