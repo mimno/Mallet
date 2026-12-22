@@ -122,8 +122,16 @@ public class WordEmbeddings {
         
         this.stride = numColumns;
         
-        weights = new double[numWords * stride];
-        negativeWeights = new double[numWords * stride];
+        long weightCount = (long) numWords * stride;
+        if (weightCount > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(String.format(
+                    "Vocabulary size %d times number of dimensions %d requires %d weights, " +
+                    "which exceeds the maximum Java array size (%d). Reduce the vocabulary size or number of dimensions.",
+                    numWords, numColumns, weightCount, Integer.MAX_VALUE));
+        }
+
+        weights = new double[(int) weightCount];
+        negativeWeights = new double[(int) weightCount];
 
         for (int word = 0; word < numWords; word++) {
             for (int col = 0; col < numColumns; col++) {
